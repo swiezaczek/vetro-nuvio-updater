@@ -1,0 +1,12 @@
+{
+  "id": "nuvio-updater",
+  "name": "Nuvio Auto-Updater",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "permissions": ["exec"],
+  "main": "index.js",
+  "description": "Automatic background & in-app GitHub release updater for NuvioTVSmart-by-Swiezaczek on Samsung Tizen.",
+  "ui": {
+    "label": "Nuvio Updater"
+  }
+}
