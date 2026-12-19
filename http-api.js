@@ -16,7 +16,7 @@ function sendJson(res, status, obj, corsOrigin) {
     if (corsOrigin) {
         headers['Access-Control-Allow-Origin'] = corsOrigin;
         headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
-        headers['Access-Control-Allow-Headers'] = 'Content-Type';
+        headers['Access-Control-Allow-Headers'] = 'Content-Type, Accept, Cache-Control, Pragma';
     }
     res.writeHead(status, headers);
     res.end(body);
@@ -89,7 +89,10 @@ function createHandler(opts) {
             if (cors) {
                 h['Access-Control-Allow-Origin'] = cors;
                 h['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
-                h['Access-Control-Allow-Headers'] = 'Content-Type';
+                h['Access-Control-Allow-Headers'] = 'Content-Type, Accept, Cache-Control, Pragma';
+                if (req.headers && req.headers['access-control-request-private-network']) {
+                    h['Access-Control-Allow-Private-Network'] = 'true';
+                }
             }
             res.writeHead(204, h);
             return res.end();

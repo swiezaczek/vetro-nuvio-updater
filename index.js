@@ -181,6 +181,7 @@ module.exports = function (ctx) {
     function stop() {
         running = false;
         clearTimers();
+        if (manager && typeof manager.stop === 'function') manager.stop();
         for (var i = 0; i < sockets.length; i++) {
             try { sockets[i].destroy(); } catch (e) {}
         }

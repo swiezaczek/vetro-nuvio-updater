@@ -199,7 +199,9 @@ function curlRequest(targetUrl, options) {
             if (err) {
                 return reject(new Error('curl failed: ' + (stderr ? stderr.toString('utf8') : err.message)));
             }
-            var buf = Buffer.isBuffer(stdout) ? stdout : Buffer.from(String(stdout || ''));
+            var buf = Buffer.isBuffer(stdout)
+                ? stdout
+                : (typeof Buffer.from === 'function' ? Buffer.from(String(stdout || ''), 'utf8') : new Buffer(String(stdout || ''), 'utf8'));
             var nl = buf.lastIndexOf(10);
             if (nl < 0) return reject(new Error('Unexpected curl output'));
             var codeStr = buf.slice(nl + 1).toString('utf8').replace(/\s+/g, '');

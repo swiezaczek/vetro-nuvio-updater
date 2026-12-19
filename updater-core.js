@@ -323,6 +323,15 @@ function buildApplyShellScript(opts) {
     var wasDb = opts.wasDb || '/opt/dbspace/.webappservice.db';
 
     var lines = ['set -e'];
+    lines.push('R=' + R);
+    lines.push('done_flag=0');
+    lines.push('on_exit() {');
+    lines.push('  rc=$?');
+    lines.push('  if [ "$done_flag" = 0 ] && [ "$rc" != 0 ]; then');
+    lines.push('    echo ' + shQuote(JSON.stringify({ ok: false, state: 'failed', to: opts.toVersion, error: 'In-place update script aborted', at: Date.now() })) + ' > "$R" 2>/dev/null || true');
+    lines.push('  fi');
+    lines.push('}');
+    lines.push('trap on_exit EXIT');
     if (opts.killApp && SAFE_ID_RE.test(appId)) {
         lines.push('was_kill ' + shQuote(appId) + ' >/dev/null 2>&1 || app_launcher -k ' + shQuote(appId) + ' >/dev/null 2>&1 || true');
         lines.push('sleep 1');
@@ -330,6 +339,23 @@ function buildApplyShellScript(opts) {
     lines.push('I=' + I);
     lines.push('S=' + S);
     lines.push('B=' + B);
+    lines.push('ensure_dir() {');
+    lines.push('  _cur="$I"');
+    lines.push('  _rem="$1"');
+    lines.push('  while [ -n "$_rem" ]; do');
+    lines.push('    _seg="${_rem%%/*}"');
+    lines.push('    _cur="$_cur/$_seg"');
+    lines.push('    if [ ! -d "$_cur" ]; then');
+    lines.push('      mkdir -p "$_cur"');
+    lines.push('      chown tizenglobalapp:root "$_cur" 2>/dev/null || true');
+    lines.push('      chmod 755 "$_cur" 2>/dev/null || true');
+    if (smack) {
+        lines.push('      if command -v chsmack >/dev/null 2>&1; then chsmack -a ' + shQuote(smack) + ' "$_cur" 2>/dev/null || true; fi');
+    }
+    lines.push('    fi');
+    lines.push('    case "$_rem" in */*) _rem="${_rem#*/}" ;; *) _rem="" ;; esac');
+    lines.push('  done');
+    lines.push('}');
     lines.push('rm -rf "$B" && mkdir -p "$B"');
     if (RB_EX) lines.push(': > ' + RB_EX);
     if (RB_ADD) lines.push(': > ' + RB_ADD);
@@ -349,7 +375,7 @@ function buildApplyShellScript(opts) {
     lines.push('f=0');
     lines.push('while IFS= read -r n; do');
     lines.push('  [ -n "$n" ] || continue');
-    lines.push('  case "$n" in */*) d="${n%/*}"; mkdir -p "$I/$d" && chown tizenglobalapp:root "$I/$d" 2>/dev/null || true; chmod 755 "$I/$d" 2>/dev/null || true ;; esac');
+    lines.push('  case "$n" in */*) ensure_dir "${n%/*}" || { f=1; break; } ;; esac');
     lines.push('  if cp "$S/$n" "$I/$n.vnew" && chmod 644 "$I/$n.vnew"; then');
     lines.push('    chown tizenglobalapp:root "$I/$n.vnew" 2>/dev/null || true');
     if (smack) {
@@ -367,7 +393,8 @@ function buildApplyShellScript(opts) {
     lines.push('    rm -f "$I/$n.vnew" 2>/dev/null || true');
     lines.push('    if [ -f "$B/$n" ]; then cp -p "$B/$n" "$I/$n.vnew" && mv -f "$I/$n.vnew" "$I/$n" || true; fi');
     lines.push('  done < ' + L);
-    lines.push('  echo ' + shQuote(JSON.stringify({ ok: false, state: 'rolled-back', to: opts.toVersion, at: Date.now() })) + ' > ' + R);
+    lines.push('  echo ' + shQuote(JSON.stringify({ ok: false, state: 'rolled-back', to: opts.toVersion, at: Date.now() })) + ' > "$R"');
+    lines.push('  done_flag=1');
     lines.push('  exit 4');
     lines.push('fi');
 
@@ -387,7 +414,8 @@ function buildApplyShellScript(opts) {
         lines.push('fi');
     }
 
-    lines.push('echo ' + shQuote(JSON.stringify({ ok: true, state: 'updated', from: opts.fromVersion || null, to: opts.toVersion, at: Date.now() })) + ' > ' + R);
+    lines.push('echo ' + shQuote(JSON.stringify({ ok: true, state: 'updated', from: opts.fromVersion || null, to: opts.toVersion, at: Date.now() })) + ' > "$R"');
+    lines.push('done_flag=1');
 
     if (opts.relaunchApp && SAFE_ID_RE.test(appId)) {
         lines.push('sleep 1');
@@ -395,6 +423,19 @@ function buildApplyShellScript(opts) {
     }
 
     return lines.join('\n') + '\n';
+}
+
+function buildDetachedLaunchCmd(scriptFile) {
+    var q = shQuote(scriptFile);
+    return '_vcmd=$(cat ' + q + ') || exit 1; ' +
+        '[ -n "$_vcmd" ] || exit 1; ' +
+        'if command -v setsid >/dev/null 2>&1; then ' +
+        'setsid sh -c "$_vcmd" >/dev/null 2>&1 </dev/null & ' +
+        'elif command -v nohup >/dev/null 2>&1; then ' +
+        'nohup sh -c "$_vcmd" >/dev/null 2>&1 </dev/null & ' +
+        'else ' +
+        'trap \'\' HUP; sh -c "$_vcmd" >/dev/null 2>&1 </dev/null & ' +
+        'fi';
 }
 
 function buildRollbackShellScript(opts) {
@@ -413,11 +454,28 @@ function buildRollbackShellScript(opts) {
     }
     lines.push('I=' + I);
     lines.push('B=' + B);
+    lines.push('ensure_dir() {');
+    lines.push('  _cur="$I"');
+    lines.push('  _rem="$1"');
+    lines.push('  while [ -n "$_rem" ]; do');
+    lines.push('    _seg="${_rem%%/*}"');
+    lines.push('    _cur="$_cur/$_seg"');
+    lines.push('    if [ ! -d "$_cur" ]; then');
+    lines.push('      mkdir -p "$_cur"');
+    lines.push('      chown tizenglobalapp:root "$_cur" 2>/dev/null || true');
+    lines.push('      chmod 755 "$_cur" 2>/dev/null || true');
+    if (smack) {
+        lines.push('      if command -v chsmack >/dev/null 2>&1; then chsmack -a ' + shQuote(smack) + ' "$_cur" 2>/dev/null || true; fi');
+    }
+    lines.push('    fi');
+    lines.push('    case "$_rem" in */*) _rem="${_rem#*/}" ;; *) _rem="" ;; esac');
+    lines.push('  done');
+    lines.push('}');
     lines.push('if [ -f ' + L + ' ]; then');
     lines.push('  while IFS= read -r n; do');
     lines.push('    [ -n "$n" ] || continue');
     lines.push('    if [ -f "$B/$n" ]; then');
-    lines.push('      case "$n" in */*) d="${n%/*}"; mkdir -p "$I/$d" ;; esac');
+    lines.push('      case "$n" in */*) ensure_dir "${n%/*}" ;; esac');
     lines.push('      cp -p "$B/$n" "$I/$n.vnew" && chmod 644 "$I/$n.vnew"');
     lines.push('      chown tizenglobalapp:root "$I/$n.vnew" 2>/dev/null || true');
     if (smack) {
@@ -457,6 +515,7 @@ function createUpdaterManager(opts) {
     var backupDir = path.join(dataDir, 'backup');
     var downloadDir = path.join(dataDir, 'downloads');
     var applyListFile = path.join(dataDir, 'apply-list.txt');
+    var applyScriptFile = path.join(dataDir, 'apply.sh');
     var removeListFile = path.join(dataDir, 'remove-list.txt');
     var rollbackExistingFile = path.join(dataDir, 'rollback-existing.txt');
     var rollbackAddedFile = path.join(dataDir, 'rollback-added.txt');
@@ -477,6 +536,54 @@ function createUpdaterManager(opts) {
         lastUpdateAt: null
     };
     var queue = Promise.resolve();
+    var detachedRefreshTimer = null;
+    var detachedRefreshGen = 0;
+    var installCacheEpoch = 0;
+    var detachedRefreshDelayMs = typeof opts.detachedRefreshDelayMs === 'number' && opts.detachedRefreshDelayMs > 0
+        ? opts.detachedRefreshDelayMs
+        : 5000;
+    var detachedRefreshMaxAttempts = typeof opts.detachedRefreshMaxAttempts === 'number' && opts.detachedRefreshMaxAttempts >= 1
+        ? Math.floor(opts.detachedRefreshMaxAttempts)
+        : 6;
+
+    function invalidateInstallCache() {
+        installCacheEpoch++;
+        runtime.cachedInstall = null;
+        runtime.lastInstallProbeAt = 0;
+    }
+
+    function clearDetachedRefreshTimer() {
+        if (detachedRefreshTimer) {
+            clearTimeout(detachedRefreshTimer);
+            detachedRefreshTimer = null;
+        }
+    }
+
+    function scheduleDetachedInstallRefresh(attempt, gen) {
+        clearDetachedRefreshTimer();
+        var tryNum = attempt || 1;
+        if (gen !== detachedRefreshGen) return;
+        detachedRefreshTimer = setTimeout(function () {
+            detachedRefreshTimer = null;
+            if (gen !== detachedRefreshGen || runtime.busy) return;
+            var res = readJsonSafe(resultFile);
+            if (!res) {
+                if (tryNum < detachedRefreshMaxAttempts) {
+                    scheduleDetachedInstallRefresh(tryNum + 1, gen);
+                }
+                return;
+            }
+            refreshInstallInfo(true).catch(function () {});
+        }, detachedRefreshDelayMs);
+        if (detachedRefreshTimer && detachedRefreshTimer.unref) {
+            detachedRefreshTimer.unref();
+        }
+    }
+
+    function stop() {
+        detachedRefreshGen++;
+        clearDetachedRefreshTimer();
+    }
 
     function enqueue(fn) {
         var p = queue.then(fn, fn);
@@ -518,12 +625,15 @@ function createUpdaterManager(opts) {
         if (!force && runtime.cachedInstall && (Date.now() - runtime.lastInstallProbeAt < 30000)) {
             return Promise.resolve(runtime.cachedInstall);
         }
+        var epoch = installCacheEpoch;
         return discoverNuvioInstallViaExec(execute, {
             appsRoot: appsRoot,
             preferredPackageId: opts.preferredPackageId || 'NuvioTV001'
         }).then(function (found) {
-            runtime.cachedInstall = found;
-            runtime.lastInstallProbeAt = Date.now();
+            if (epoch === installCacheEpoch) {
+                runtime.cachedInstall = found;
+                runtime.lastInstallProbeAt = Date.now();
+            }
             return found;
         });
     }
@@ -705,6 +815,8 @@ function createUpdaterManager(opts) {
             return Promise.reject(new Error('Root agent execution is not available'));
         }
 
+        var applyGen = ++detachedRefreshGen;
+        clearDetachedRefreshTimer();
         runtime.phase = 'installing';
         runtime.progressPercent = null;
         try { if (fs.existsSync(resultFile)) fs.unlinkSync(resultFile); } catch (e) {}
@@ -732,9 +844,11 @@ function createUpdaterManager(opts) {
 
         var runPromise;
         if (applyOpts.detached === true) {
-            var detachedCmd = 'setsid sh -c "$(echo ' + Buffer.from(script, 'utf8').toString('base64') + ' | base64 -d)" >/dev/null 2>&1 </dev/null &';
+            mkdirpSync(dataDir);
+            fs.writeFileSync(applyScriptFile, script, 'utf8');
+            var detachedCmd = buildDetachedLaunchCmd(applyScriptFile);
             runPromise = execute(detachedCmd, 15000).then(function (r) {
-                if (!r || r.exit_code !== 0) {
+                if (!r || r.exit_code !== 0 || r.timed_out) {
                     throw new Error('Failed to launch background updater script');
                 }
                 return { detached: true };
@@ -765,23 +879,42 @@ function createUpdaterManager(opts) {
 
             runtime.lastUpdateAt = Date.now();
             runtime.stagedRelease = null;
-            runtime.cachedInstall = null;
+            invalidateInstallCache();
             runtime.phase = 'idle';
             savePersisted({ lastUpdateAt: runtime.lastUpdateAt });
             try { if (staged.wgtPath && fs.existsSync(staged.wgtPath)) fs.unlinkSync(staged.wgtPath); } catch (e) {}
 
             log('Updated NuvioTV to ' + staged.tag + (res.detached ? ' (detached relaunch)' : ''));
+            if (res.detached) {
+                if (applyGen === detachedRefreshGen) {
+                    scheduleDetachedInstallRefresh(1, applyGen);
+                }
+                return { ok: true, tag: staged.tag, detached: true };
+            }
             return refreshInstallInfo(true).then(function () {
-                return { ok: true, tag: staged.tag, detached: res.detached };
+                return { ok: true, tag: staged.tag, detached: false };
             }, function () {
-                return { ok: true, tag: staged.tag, detached: res.detached };
+                return { ok: true, tag: staged.tag, detached: false };
             });
         });
     }
 
     function installUpdate(reqOpts) {
         reqOpts = reqOpts || {};
+        if (!runtime.busy && runtime.phase !== 'checking') {
+            runtime.busy = true;
+            runtime.error = null;
+            runtime.phase = 'checking';
+            runtime.progressPercent = null;
+            try { if (fs.existsSync(resultFile)) fs.unlinkSync(resultFile); } catch (e) {}
+        }
         return enqueue(function () {
+            runtime.busy = true;
+            runtime.error = null;
+            runtime.phase = 'checking';
+            runtime.progressPercent = null;
+            try { if (fs.existsSync(resultFile)) fs.unlinkSync(resultFile); } catch (e) {}
+
             return refreshInstallInfo(true).then(function (install) {
                 if (!install) {
                     throw new Error('NuvioTV is not installed on this TV');
@@ -817,12 +950,18 @@ function createUpdaterManager(opts) {
                     });
                 }
 
-                runtime.busy = true;
-                runtime.error = null;
                 return checkPromise.then(function (rel) {
                     if (!reqOpts.force && !githubLib.isRemoteVersionNewer(rel.tag, install.installedVersion)) {
-                        runtime.busy = false;
                         runtime.phase = 'idle';
+                        try {
+                            writeJsonAtomic(resultFile, {
+                                ok: true,
+                                state: 'already-current',
+                                from: install.installedVersion || null,
+                                to: rel.tag,
+                                at: Date.now()
+                            });
+                        } catch (e) {}
                         return { ok: true, alreadyCurrent: true, tag: rel.tag };
                     }
                     return stageRelease(rel, install).then(function (staged) {
@@ -832,15 +971,15 @@ function createUpdaterManager(opts) {
                             detached: reqOpts.detached === true
                         });
                     });
-                }).then(function (result) {
-                    runtime.busy = false;
-                    return result;
-                }, function (err) {
-                    runtime.busy = false;
-                    runtime.error = err && err.message || String(err);
-                    runtime.phase = 'error';
-                    throw err;
                 });
+            }).then(function (result) {
+                runtime.busy = false;
+                return result;
+            }, function (err) {
+                runtime.busy = false;
+                runtime.error = err && err.message || String(err);
+                runtime.phase = 'error';
+                throw err;
             });
         });
     }
@@ -945,6 +1084,8 @@ function createUpdaterManager(opts) {
                 if (typeof execute !== 'function') {
                     throw new Error('Root agent execution is not available');
                 }
+                detachedRefreshGen++;
+                clearDetachedRefreshTimer();
                 runtime.busy = true;
                 runtime.phase = 'rolling_back';
                 var script = buildRollbackShellScript({
@@ -966,7 +1107,7 @@ function createUpdaterManager(opts) {
                         throw new Error('Rollback failed');
                     }
                     runtime.phase = 'idle';
-                    runtime.cachedInstall = null;
+                    invalidateInstallCache();
                     try { rmrfSync(backupMetaFile); } catch (e) {}
                     return refreshInstallInfo(true).then(function () {
                         return { ok: true, restoredVersion: meta.fromVersion };
@@ -1006,7 +1147,8 @@ function createUpdaterManager(opts) {
         autoSyncCycle: autoSyncCycle,
         tryApplyStagedIfIdle: tryApplyStagedIfIdle,
         rollbackUpdate: rollbackUpdate,
-        updateConfig: updateConfig
+        updateConfig: updateConfig,
+        stop: stop
     };
 }
 
@@ -1018,6 +1160,7 @@ module.exports = {
     isChannelProtected: isChannelProtected,
     discoverNuvioInstall: discoverNuvioInstall,
     buildApplyShellScript: buildApplyShellScript,
+    buildDetachedLaunchCmd: buildDetachedLaunchCmd,
     buildRollbackShellScript: buildRollbackShellScript,
     createUpdaterManager: createUpdaterManager
 };
